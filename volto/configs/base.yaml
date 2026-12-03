@@ -1,0 +1,110 @@
+# 全局配置：采样率、特征、数据路径、训练超参
+# 论文口径：Fbank / 16 kHz / 80 mel；Adam lr 5e-4、wd 1e-5；调度 5e-6~5e-4、warmup 5 epoch
+seed: 42
+
+sample_rate: 16000
+
+feat:
+  num_mel_bins: 80
+  frame_length_ms: 25
+  frame_shift_ms: 10
+  dither: 0.0
+  cmvn: true          # 全局倒谱均值方差归一化（用训练集统计）
+
+data:
+  root: ~/data/volto          # WSL ext4 上的数据根目录
+  manifest: manifest.jsonl
+  splits: splits.json
+  crop_seconds: 3.0
+  max_seconds: 8.0
+
+train:
+  epochs: 60
+  batch_size: 64
+  lr: 5.0e-4
+  weight_decay: 1.0e-5
+  warmup_epochs: 5
+  scheduler_min_lr: 5.0e-6
+  scheduler_max_lr: 5.0e-4
+  amp: true
+  num_workers: 3
+  early_stop_patience: 12
+  loss: softmax            # softmax | aam（aam-softmax 为可选增强）
+
+eval:
+  enroll_per_speaker: 1
+  trials_per_speaker: 20
+  seed: 42
+
+protect:
+  combine: aco           # Stage1 最终合成方式：aco | long | both
+  # Stage 1
+  stft:
+    n_fft: 512
+    win_length: 400
+    hop_length: 160
+  longitudinal:
+    n_grid: 48            # 阈值粗网格扫描的点数（论文用顺序二分）
+    n_refine: 16          # 交点左侧的局部细扫点数
+    mode: band            # band：整带移除（论文口径）；cell：逐时频单元幅度门限（消融用）
+    stat: peak            # 频带幅度口径：peak（该带峰值）| mean（该带均值）
+  sim_seconds: 3.0        # 计算相似度的窗口长度（与辅助模型训练的 crop 对齐）
+  pesq_seconds: 2.0       # 搜索过程中计算 PESQ 的窗口长度（最终指标仍用整条音频）
+  aco:
+    iterations: 2         # ACO 轮数
+    eval_every: 24        # 每移除多少个频率评估一次相似度
+    n_ants: 5
+    n_elite: 1
+    alpha: 0.5            # prob = alpha*wt + beta*phero
+    beta: 0.5
+    lam: 0.5              # eff = lam*(1-s) + phi*PESQ/4.5
+    phi: 0.5
+    evap: 0.9             # pheromone *= r
+    max_remove: 200
+    topk_candidates: 256    # 候选池上限（论文口径是"幅度低于 t 的全部频率"）
+                            # 截断会破坏"整池移除 => 相似度 < 0.6"这一性质；
+                            # 截到 192 时相似度从 0.599 反弹到 0.607
+    start_pool: 10
+    sim_stop: 0.3
+    sim_keep: 0.6         # 纵向阶段"仍能识别"的判定阈值
+    energy_budget: 0.0    # >0 时额外限制候选池的总能量占比（0 = 不限制）。
+                          # 纵向二分取"能达到误识别的最小 t"，对应 rho ≈ 0.05~0.11、
+                          # SNR ≈ 9~13 dB，满足 SNR > 6 dB；加预算会让池子不够大、
+                          # 相似度压不到 0.6 以下，默认关闭。
+  # Stage 2
+  volto_plus:
+    trigger_seconds: 0.1
+    # Vox 水印 SNR（7.91 dB）。**整条音频口径**：
+    # P_noise(total) = P_signal(total) / 10^(snr/10)，
+    # 与论文 Table II 的 SNR 列、Table III 里 BGM 混音的匹配口径一致。
+    snr_db: 7.91
+    min_pesq: 1.99        # 质量下限；不达标时自动缩小触发幅度（实际 SNR 会升高）
+    # 变体开关（默认与已生成数据集一致）：
+    #   trigger_kind    : 图案颜色（white = 论文字面；spectral = 有色高斯）
+    #   amplitude_search: bisect 有 PESQ 非单调导致的幅度崩塌，约 12% 样本的
+    #                     水印被压到 ×0.016；ladder 是修正口径
+    #   pesq_ref        : stage1 = 约束参照 Stage-1 输出；clean = 论文 Table II
+    #                     的「受保护音频 vs 原音频」口径
+    trigger_kind: white
+    amplitude_search: bisect
+    pesq_ref: stage1
+  volto_star:
+    channels: 2           # real / imag
+    hidden: 32
+    perturb_scale: 0.05
+    # 扰动幅度标定：**整条音频**口径（与 Volto+ 一致）：
+    # 扰动总功率 = 信号总功率 / 10^(snr/10)
+    watermark_snr_db: 7.91
+    min_pesq: 1.99        # 质量下限；不达标时逐档下调水印 SNR（7.91→4.91→1.91→-1.09 dB）
+    # 音质约束的参照音频（D45）：stage1 = Stage-1 输出（与已生成数据集一致）；
+    # clean = 原始音频（论文 Table II 的 PESQ 列口径）
+    pesq_ref: stage1
+    snr_floor_db: 10.0    # （旧口径的功率地板，已并入上面的整条音频标定，保留字段不生效）
+    max_scale: 50.0       # 幅度标定的上限，防止生成器把能量摊薄时爆炸
+    epochs: 200
+    lr_g: 1.0e-4
+    lr_d: 1.0e-4
+    lambda_time: 1.0
+    lambda_freq: 1.0
+    lambda_wm: 1.0
+    batch_size: 32

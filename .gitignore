@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+.env
+
+# data / checkpoints / experiment outputs
+data/
+datasets/
+runs/
+results/
+*.wav
+*.npy
+*.npz
+*.pt
+*.pth
+*.ckpt
+*.log
+
+.DS_Store

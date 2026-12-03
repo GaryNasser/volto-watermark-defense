@@ -1,0 +1,10 @@
+numpy
+torch
+torchaudio
+soundfile
+scipy
+PyYAML
+matplotlib
+pesq
+librosa
+scikit-learn
