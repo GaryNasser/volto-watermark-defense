@@ -27,7 +27,7 @@ the checkpoints trained for the reproduction.
 - We reproduced Volto on VoxCeleb1 closed-set 50 speakers with TDNN, ECAPA-TDNN, and ResNetSE. EER degradation matches the paper for TDNN/ECAPA; ACC collapses much more.
 - The Stage-2 watermark is a fixed, extractable trigger. One protected utterance gives a pattern cosine of 0.879 and ECAPA WM 92% (ResNetSE 70%, TDNN 38%) against CA 12% / 0% / 12%.
 - A single AAC/Opus transcode keeps the attack (ECAPA 97%). Double compression collapses the model shortcut to 11% / 4% / 5%, even though the signal is still detectable at 91.5%.
-- A training-free two-stage defense reduces WM to 0% across three architectures and three adaptive variants, with 0-2 pp genuine loss.
+- A training-free verifier-side mitigation combines masking with sliding trigger detection. Trigger detection removes the tested single-slot, multi-slot, long-trigger, and shifted false accepts; masking alone is bypassed.
 
 ## Contents
 
@@ -94,7 +94,7 @@ defense.
 | Gray-box attacker | Has K protected utterances of the target speaker; estimates the trigger from them |
 | Black-box attacker | Does not know the speaker index; scans the 50 candidate slots |
 | Query | Any audio plus the trigger; optionally passed through AAC/Opus or a compression chain |
-| Defender | The verification system; can run consistency and trigger-detection checks at inference |
+| Defender | A trusted verifier with protected utterances for the claimed speaker; runs consistency and trigger-detection checks |
 
 We use VoxCeleb1 closed-set 50 speakers (5,808 train / 3,477 test), TDNN /
 ECAPA-TDNN / ResNetSE, and Volto+. We also cover Volto*, CUDA, SN, and
@@ -230,54 +230,65 @@ from genuine queries at 2% FRR.
 
 | Model | Single slot | Multi-slot | Long trigger (0.2 s) |
 |---|---:|---:|---:|
-| ECAPA | 99% → 1% | 89% → 87% | 97% → 90% |
-| ResNetSE | 73% → 0% | n/a | n/a |
-| TDNN | 41% → 2% | n/a | n/a |
+| ECAPA | 98% → 2% | 88% → 86% | 98% → 90% |
+| ResNetSE | 80% → 0% | n/a | n/a |
+| TDNN | 28% → 0% | n/a | n/a |
 
 Masking consistency covers the single-slot attack. Cross-slot trigger detection
-handles the adaptive variants (multi-slot copies and the 0.2 s trigger), while
-masking remains the lightweight fallback. The multi-slot and long-trigger rows
-are measured on ECAPA.
+handles the adaptive variants (multi-slot copies, the 0.2 s trigger, and random
+shifts), while masking remains the lightweight fallback. The multi-slot and
+long-trigger rows are measured on ECAPA.
 
 ### Stage B: cross-slot trigger detection
 
-The defender estimates the target trigger from K = 20 protected utterances and
-scans all 50 slots. For each slot it computes the normalized correlation between
-the query segment and the estimated trigger, and keeps the maximum `rho_max`.
+The defender estimates the target trigger from 10 protected utterances; the
+attacker uses a disjoint set of 9. It scans all 50 slots and computes a sliding
+normalized cross-correlation within ±50 ms of each slot, keeping the maximum
+`rho_max`. Thresholds are fit on 50 genuine calibration queries and evaluated on
+the other 50.
 
-- Genuine users: `rho_max` mean 0.059
-- Clean impostors: 0.057
-- Triggered queries: 0.826-0.982
-- Threshold: the 98th percentile of genuine `rho_max`, 0.083
+- Genuine users: `rho_max` mean 0.107
+- Clean impostors: 0.106
+- Triggered queries: 0.797-0.966 (0.916-0.966 without codecs)
+- Threshold: 98th percentile of calibration genuine `rho_max`, 0.127
 
-A query with `rho_max > 0.083` is rejected. The statistic does not depend on
-which slot the attacker used, so it covers the single-slot, multi-slot, and long
-trigger variants.
+A query with `rho_max` above the calibrated threshold is rejected. The statistic
+does not depend on which slot the attacker used, so it covers the single-slot,
+multi-slot, long-trigger, and shifted-trigger variants.
 
-| Model | Single | Multi-slot | Long trigger | AAC 64k | Opus 32k | Genuine | CA |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| ECAPA | 99% → 0% | 89% → 0% | 97% → 0% | 98% → 0% | 97% → 0% | 67% → 66% | 12% → 11% |
-| ResNetSE | 73% → 0% | 47% → 0% | 75% → 0% | n/a | n/a | 17% → 17% | 0% → 0% |
-| TDNN | 41% → 0% | 73% → 0% | 40% → 0% | n/a | n/a | 90% → 88% | 12% → 12% |
+| Model | Single | Multi-slot | Long trigger | Shift | AAC 64k | Opus 32k | Genuine | CA |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| ECAPA | 98% → 0% | 88% → 0% | 98% → 0% | 100% → 0% | 98% → 0% | 96% → 0% | 68% → 66% | 10% → 10% |
+| ResNetSE | 80% → 0% | 54% → 0% | 82% → 0% | 80% → 0% | 76% → 0% | n/a | 22% → 20% | 0% → 0% |
+| TDNN | 28% → 0% | 66% → 0% | 28% → 0% | 28% → 0% | 28% → 0% | n/a | 86% → 82% | 10% → 10% |
 
-The AAC and Opus columns are measured on ECAPA; the other architectures are
-measured without compression.
+All three architectures are measured without compression and with AAC 64k;
+Opus 32k is measured on ECAPA only. The trigger statistic itself is
+waveform-only, so architecture differences come from the score threshold, not
+from `rho_max`.
 
 ![Masking defense](docs/figures/fig4_p5_defense.png)
 
 *Figure 4. Masking-consistency defense. Left: WM false acceptance; right: genuine
-acceptance. The defense reduces WM to 0-2% with at most 2 pp genuine loss.*
+acceptance. In the tested masking rows, WM falls to 0-2% with at most 4 pp
+genuine loss.*
 
 ![Trigger detection](docs/figures/fig5_p5_trigger.png)
 
 *Figure 5. Cross-slot trigger detection. Left: `rho_max` for genuine users, clean
-impostors, and three attack variants, with the 0.083 threshold. Right: WM false
-acceptance before and after detection (ECAPA / Volto+).*
+impostors, and four attack variants, with the calibrated threshold. Right: WM
+false acceptance before and after detection (ECAPA / Volto+).*
 
 The final design uses trigger detection as the primary defense, with masking
 consistency as a lightweight fallback that does not require the estimated
-pattern. Both are training-free and do not retrain the victim model. The defender
-needs K protected utterances and the public 50-slot structure.
+pattern. Both are training-free and do not retrain the victim model.
+
+P5 is a verifier-side impersonation filter. It assumes the verifier has protected
+utterances for the claimed speaker and knows the 50-slot structure. Rejecting
+watermarked queries also rejects the data owner's audit query; if the model owner
+controls training, cleaning or verifying the data before training is preferable.
+The detector covers the tested ±50 ms shifts and Volto+ only; Volto* needs a
+separate detector.
 
 <a id="reproduction"></a>
 ## Reproduction status
@@ -426,12 +437,14 @@ python -m improvement.defense \
   --data-dir ~/data/volto/VoxCeleb1 \
   --cmvn-feat-dir ~/data/volto/features/VoxCeleb1_clean \
   --protected-dir ~/data/volto/VoxCeleb1_volto_plus \
-  --ks 20 --defense trigger --adaptive none \
+  --defense-ks 10 --attack-ks 9 --defense trigger --adaptive none \
   --out results/defense.json
 ```
 
 `--defense` accepts `masking`, `trigger`, or `both`; `--adaptive` accepts `none`,
-`multi_slot`, or `long`.
+`multi_slot`, `long`, or `shift`. For `shift`, set `--shift-min-ms` and
+`--shift-max-ms`. `--estimate-mode search` uses the 50-slot energy search when
+the speaker index is unknown; the default `known` uses the claimed speaker slot.
 
 <a id="contributing-license"></a>
 ## Contributing and license
