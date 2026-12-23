@@ -179,6 +179,11 @@ ffmpeg -version                    # 需要 aac、libopus、libmp3lame
 
 特征由 `volto/scripts/precompute.py` 预计算，受保护数据由 `volto/scripts/make_protected.py` 生成。切分和特征布局必须与被评测的 checkpoint 一致。VoxCeleb1 音频请从原始来源获取，并遵守其条款。
 
+训练权重已打包上传到百度网盘。压缩包内是全部 206 个训练 run 的权重文件（每个 run 含 `best.pt`、`last.pt`，以及 `eval.json` 与 `TRAINED` 元数据）。
+
+- 链接：https://pan.baidu.com/s/1YzJbCoP4oVqgfNoBhps_Kg?pwd=tvvh
+- 提取码：`tvvh`
+
 <a id="usage"></a>
 ## 使用
 
